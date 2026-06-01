@@ -1,0 +1,6 @@
+print(10)
+source("~/Bureau/hypothesis tests R/tests coparaisons.R")
+print(32)
+source("~/Bureau/hypothesis tests R/test_willcoxon.R")
+demo
+12

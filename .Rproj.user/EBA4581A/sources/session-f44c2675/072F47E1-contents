@@ -1,0 +1,493 @@
+# app.R — Application Shiny interactive pour les tests statistiques
+# Architecture : app.R + tests_definitions.R + fonctions originales (*.R)
+
+library(shiny)
+library(bslib)
+
+# Chemin de l'application
+APP_DIR_OVERRIDE <- getwd()
+
+# Sourcer les définitions et wrappers (qui sourcent automatiquement les fonctions)
+source("tests_definitions.R", local = FALSE)
+
+# ===========================================================================
+# Helpers de l'interface
+# ===========================================================================
+
+# Regrouper les tests par catégorie
+categories <- unique(sapply(tests_list, `[[`, "category"))
+
+# Construire les choix du selectInput par catégorie
+build_choices <- function() {
+  result <- list()
+  for (cat in categories) {
+    items <- Filter(function(t) t$category == cat, tests_list)
+    nms   <- sapply(items, `[[`, "name")
+    idxs  <- which(sapply(tests_list, function(t) t$category == cat))
+    result[[cat]] <- setNames(as.list(idxs), nms)
+  }
+  result
+}
+
+# Générer le panneau de paramètres pour un test donné
+render_params_ui <- function(test_def, ns_prefix = "param") {
+  lapply(test_def$params, function(p) {
+    input_id <- paste0(ns_prefix, "_", p$id)
+    switch(p$type,
+      "numeric" = numericInput(input_id, p$label,
+                               value = p$default,
+                               min   = p$min %||% NA,
+                               max   = p$max %||% NA,
+                               step  = p$step %||% NA),
+      "integer" = numericInput(input_id, p$label,
+                               value = as.integer(p$default),
+                               min   = p$min %||% 1,
+                               max   = p$max %||% NA,
+                               step  = 1),
+      "select"  = selectInput(input_id, p$label,
+                              choices  = p$choices,
+                              selected = p$default),
+      "checkbox"= checkboxInput(input_id, p$label, value = isTRUE(p$default)),
+      "text"    = textInput(input_id, p$label,
+                            value       = p$default %||% "",
+                            placeholder = p$placeholder %||% ""),
+      "textarea"= textAreaInput(input_id, p$label,
+                                value       = p$default %||% "",
+                                placeholder = p$placeholder %||% "",
+                                rows        = 3,
+                                resize      = "vertical"),
+      textInput(input_id, p$label, value = p$default %||% "")  # fallback
+    )
+  })
+}
+
+`%||%` <- function(a, b) if (!is.null(a)) a else b
+
+# ===========================================================================
+# Tracé de la zone de non-rejet
+# ===========================================================================
+
+plot_distribution <- function(res) {
+  # Inférer les paramètres du graphique depuis les champs bruts des fonctions originales
+
+  # --- Statistique observée ---
+  obs <- res$F_observe %||% res$Z_observe %||% res$T_observe %||% res$t_observe %||%
+         res$H_observe %||% res$chi2_observe %||% res$U_observe %||% res$W_observe %||%
+         res$Statistique_Obs %||% NULL
+  if (is.null(obs) || is.na(obs)) {
+    plot.new(); text(0.5, 0.5, "Graphique non disponible pour ce type de test.",
+                     col = "gray40", cex = 1.1); return(invisible(NULL))
+  }
+
+  # --- Valeur critique ---
+  crit <- res$valeur_critique %||% res$Valeur_Critique %||% NULL
+  if (is.null(crit) && !is.null(res$colonnes)) crit <- res$colonnes$valeur_critique
+  if (is.null(crit)) {
+    plot.new(); text(0.5, 0.5, "Graphique non disponible pour ce type de test.",
+                     col = "gray40", cex = 1.1); return(invisible(NULL))
+  }
+
+  # --- Décision ---
+  decision <- res$decision %||% res$Decision %||%
+              (if (!is.null(res$colonnes)) res$colonnes$decision else NULL) %||% ""
+
+  # --- Detecter la loi et les parametres ---
+  is_F        <- !is.null(res$F_observe) || (!is.null(res$colonnes) && !is.null(res$colonnes$F_observe))
+  is_chi2     <- !is.null(res$chi2_observe)
+  is_kruskal  <- !is.null(res$H_observe) && !is.null(res$degres_liberte)
+  is_t        <- !is.null(res$t_observe) || !is.null(res$T_observe)
+  is_z        <- !is.null(res$Z_observe) || !is.null(res$z_observe) || !is.null(res$Statistique_Obs)
+  is_U_exact  <- !is.null(res$U_observe) && !is.null(res$n1) && !is.null(res$n2)  # Mann-Whitney exact
+  is_W_exact  <- !is.null(res$W_observe) && !is.null(res$n_diff)                   # Wilcoxon exact
+  is_U_norm   <- !is.null(res$U_observe) && is.null(res$n1)                        # Mann-Whitney approx normale
+  is_W_norm   <- !is.null(res$W_observe) && is.null(res$n_diff)                    # Wilcoxon approx normale
+
+  df1    <- res$degres_liberte_num %||% NULL
+  df2    <- res$degres_liberte_den %||% NULL
+  df     <- res$degres_liberte     %||% NULL
+  n1_mw  <- res$n1 %||% NULL
+  n2_mw  <- res$n2 %||% NULL
+  n_sr   <- res$n_diff %||% NULL
+
+  zone <- res$zone_non_rejet_H0 %||% res$Zone_de_non_Rejet_H0 %||% ""
+
+  detect_alt <- function(zone) {
+    if (grepl("[+]infini", zone) && !grepl("-infini", zone)) "less" else
+    if (grepl("-\\s*infini\\s*;", zone) && !grepl("[+]infini", zone)) "greater" else
+    "two.sided"
+  }
+
+  if (is_F && !is.null(df1) && !is.null(df2)) {
+    dist <- "f"; alt <- "greater"
+    dens_fn  <- function(x) df(x, df1=df1, df2=df2)
+    quant_fn <- function(p) qf(p, df1=df1, df2=df2)
+    dist_label <- paste0("Loi de Fisher F(", df1, ", ", df2, ")")
+
+  } else if (is_chi2 && !is.null(df)) {
+    dist <- "chisq"; alt <- "greater"
+    dens_fn  <- function(x) dchisq(x, df=df)
+    quant_fn <- function(p) qchisq(p, df=df)
+    dist_label <- paste0("Loi du Chi\u00b2 (", df, " ddl)")
+
+  } else if (is_kruskal && !is.null(df)) {
+    # Kruskal-Wallis : approximation Chi² avec k-1 ddl
+    dist <- "chisq"; alt <- "greater"
+    dens_fn  <- function(x) dchisq(x, df=df)
+    quant_fn <- function(p) qchisq(p, df=df)
+    dist_label <- paste0("Loi du Chi\u00b2 (", df, " ddl) — approximation Kruskal-Wallis")
+
+  } else if (is_t && !is.null(df)) {
+    dist <- "t"; alt <- detect_alt(zone)
+    dens_fn  <- function(x) dt(x, df=df)
+    quant_fn <- function(p) qt(p, df=df)
+    dist_label <- paste0("Loi de Student t(", df, ")")
+
+  } else if (is_U_exact) {
+    # Mann-Whitney exact : distribution de Wilcoxon (U)
+    dist <- "wilcox"; alt <- "less"
+    m <- n1_mw; n <- n2_mw
+    u_max <- m * n
+    dens_fn  <- function(x) dwilcox(round(x), m, n)
+    quant_fn <- function(p) qwilcox(p, m, n)
+    dist_label <- paste0("Distribution exacte de Mann-Whitney U(", m, ", ", n, ")")
+
+  } else if (is_W_exact) {
+    # Wilcoxon rang signé exact : distribution signrank
+    dist <- "signrank"; alt <- "less"
+    n_val <- n_sr
+    dens_fn  <- function(x) dsignrank(round(x), n_val)
+    quant_fn <- function(p) qsignrank(p, n_val)
+    dist_label <- paste0("Distribution exacte de Wilcoxon sign\u00e9 W(", n_val, ")")
+
+  } else if (is_z || is_U_norm || is_W_norm) {
+    dist <- "normal"; alt <- detect_alt(zone)
+    dens_fn  <- function(x) dnorm(x)
+    quant_fn <- function(p) qnorm(p)
+    dist_label <- "Loi Normale N(0,1) — approximation"
+
+  } else {
+    plot.new(); text(0.5, 0.5, "Graphique non disponible pour ce type de test.",
+                     col = "gray40", cex = 1.1); return(invisible(NULL))
+  }
+
+  # --- Etendue du graphique ---
+  if (dist %in% c("f", "chisq")) {
+    x_min <- 0
+    x_max <- max(quant_fn(0.999), obs * 1.2, max(crit) * 1.2)
+  } else if (dist %in% c("wilcox", "signrank")) {
+    # Distribution discrète : afficher toute la plage de U ou W
+    x_min <- 0
+    x_max <- if (dist == "wilcox") n1_mw * n2_mw else n_sr * (n_sr + 1) / 2
+    x_max <- max(x_max, obs * 1.1, max(crit) * 1.1)
+  } else {
+    bound <- max(abs(obs) * 1.3, max(abs(crit)) * 1.3, 3.5)
+    x_min <- -bound; x_max <- bound
+  }
+
+  x_seq <- seq(x_min, x_max, length.out = 500)
+  y_seq <- dens_fn(x_seq)
+
+  par(mar = c(4, 4, 3, 1), bg = "#fafafa")
+
+  # ---- Tracé discret (Wilcoxon exact / Mann-Whitney exact) ----
+  if (dist %in% c("wilcox", "signrank")) {
+    x_int <- seq(floor(x_min), ceiling(x_max))
+    y_int <- dens_fn(x_int)
+    y_lim <- c(0, max(y_int) * 1.15)
+
+    bar_col <- sapply(x_int, function(u) {
+      in_rej <- u <= crit[1]   # zone de rejet : U/W <= valeur critique
+      if (in_rej) adjustcolor("tomato", 0.7) else adjustcolor("steelblue", 0.45)
+    })
+
+    plot(x_int, y_int, type = "n",
+         main = paste("Distribution sous H0 :", dist_label),
+         xlab = "Valeur de la statistique", ylab = "Probabilite",
+         ylim = y_lim, bty = "l", las = 1)
+
+    rect(x_int - 0.45, 0, x_int + 0.45, y_int, col = bar_col, border = "white", lwd = 0.4)
+    abline(v = crit[1] + 0.5, lty = 2, lwd = 2, col = "darkorange")
+    col_obs <- if (grepl("Rejet", decision)) "firebrick" else "#1a7a4a"
+    abline(v = obs, lty = 1, lwd = 3, col = col_obs)
+
+    legend("topright",
+      legend = c("Zone de non-rejet (H0)", "Zone de rejet", "Valeur critique", "Statistique observee"),
+      fill   = c(adjustcolor("steelblue", 0.5), adjustcolor("tomato", 0.7), NA, NA),
+      border = c("black", "black", NA, NA),
+      lty = c(NA, NA, 2, 1), lwd = c(NA, NA, 2, 3),
+      col = c(NA, NA, "darkorange", col_obs),
+      bty = "n", cex = 0.85)
+
+  # ---- Tracé continu (toutes les autres distributions) ----
+  } else {
+    plot(x_seq, y_seq, type = "n",
+         main = paste("Distribution sous H0 :", dist_label),
+         xlab = "Valeur de la statistique", ylab = "Densite",
+         bty = "l", las = 1)
+
+    add_shading <- function(xl, xr, col_fill) {
+      xs <- x_seq[x_seq >= xl & x_seq <= xr]
+      if (length(xs) < 2) return()
+      polygon(c(xs[1], xs, xs[length(xs)]), c(0, dens_fn(xs), 0),
+              col = col_fill, border = NA)
+    }
+
+    if (alt == "two.sided") {
+      cv <- if (length(crit) == 2) crit else c(-crit[1], crit[1])
+      add_shading(x_min, cv[1], adjustcolor("tomato", 0.35))
+      add_shading(cv[2], x_max, adjustcolor("tomato", 0.35))
+      add_shading(cv[1], cv[2], adjustcolor("steelblue", 0.25))
+    } else if (alt == "greater") {
+      add_shading(x_min, crit[1], adjustcolor("steelblue", 0.25))
+      add_shading(crit[1], x_max, adjustcolor("tomato", 0.35))
+    } else if (alt == "less") {
+      add_shading(x_min, crit[1], adjustcolor("tomato", 0.35))
+      add_shading(crit[1], x_max, adjustcolor("steelblue", 0.25))
+    }
+
+    lines(x_seq, y_seq, lwd = 2, col = "#222222")
+    for (cv in crit) abline(v = cv, lty = 2, lwd = 2, col = "darkorange")
+
+    col_obs <- if (grepl("Rejet", decision)) "firebrick" else "#1a7a4a"
+    abline(v = obs, lty = 1, lwd = 3, col = col_obs)
+
+    legend("topright",
+      legend = c("Zone de non-rejet (H0)", "Zone de rejet", "Valeur critique", "Statistique observee"),
+      fill   = c(adjustcolor("steelblue", 0.4), adjustcolor("tomato", 0.4), NA, NA),
+      border = c("black", "black", NA, NA),
+      lty = c(NA, NA, 2, 1), lwd = c(NA, NA, 2, 3),
+      col = c(NA, NA, "darkorange", col_obs),
+      bty = "n", cex = 0.85)
+  }
+}
+
+
+# ===========================================================================
+# Affichage des résultats — 100 % générique, fidèle aux sorties originales
+# ===========================================================================
+
+format_result_table <- function(res) {
+  scalaires <- list()
+  tableaux  <- list()
+
+  for (nm in names(res)) {
+    val <- res[[nm]]
+
+    if (is.data.frame(val)) {
+      tableaux[[nm]] <- val
+
+    } else if (is.list(val) && !is.data.frame(val)) {
+      for (sub_nm in names(val)) {
+        sub_val <- val[[sub_nm]]
+        label   <- paste0(nm, " — ", sub_nm)
+        if (is.data.frame(sub_val)) {
+          tableaux[[label]] <- sub_val
+        } else if (is.numeric(sub_val) || is.character(sub_val) || is.logical(sub_val)) {
+          scalaires[[label]] <- paste(sub_val, collapse = " ; ")
+        }
+      }
+
+    } else if (is.numeric(val) && length(val) == 1) {
+      scalaires[[nm]] <- as.character(val)
+
+    } else if ((is.numeric(val) || is.character(val) || is.logical(val)) && length(val) >= 1) {
+      scalaires[[nm]] <- paste(val, collapse = " ; ")
+
+    } else {
+      scalaires[[nm]] <- paste(capture.output(print(val)), collapse = " ")
+    }
+  }
+
+  df_main <- if (length(scalaires) > 0) {
+    data.frame(
+      Champ  = names(scalaires),
+      Valeur = unlist(scalaires),
+      stringsAsFactors = FALSE,
+      row.names = NULL
+    )
+  } else {
+    data.frame(Champ = character(0), Valeur = character(0))
+  }
+
+  list(main = df_main, extras = tableaux)
+}
+
+# ===========================================================================
+# UI
+# ===========================================================================
+
+ui <- page_sidebar(
+  title = "Tests Statistiques Interactifs",
+  theme = bs_theme(
+    bootswatch = "flatly",
+    primary    = "#2c3e7a",
+    base_font  = font_google("Inter")
+  ),
+
+  sidebar = sidebar(
+    width = 320,
+    h5("Sélection du test", class = "text-primary fw-bold"),
+    selectInput("test_idx",
+                label    = "Test statistique",
+                choices  = build_choices(),
+                selected = 1),
+    hr(),
+    h5("Paramètres du test", class = "text-primary fw-bold"),
+    uiOutput("params_ui"),
+    hr(),
+    numericInput("alpha", "Niveau de signification α",
+                 value = 0.05, min = 0.001, max = 0.5, step = 0.005),
+    actionButton("run_btn", "▶  Lancer le test",
+                 class = "btn-primary w-100 mt-2",
+                 icon  = icon("play"))
+  ),
+
+  # Zone principale
+  layout_columns(
+    col_widths = c(12),
+
+    card(
+      card_header("Résultats du test", class = "bg-primary text-white"),
+      card_body(
+        conditionalPanel(
+          "!output.has_result",
+          div(class = "text-center text-muted py-5",
+              icon("chart-bar", class = "fa-3x mb-3"),
+              p("Sélectionnez un test et cliquez sur «\u00a0Lancer le test\u00a0» pour voir les résultats.")
+          )
+        ),
+        conditionalPanel(
+          "output.has_result",
+          tabsetPanel(
+            id = "result_tabs",
+            type = "tabs",
+
+            tabPanel(
+              title = tagList(icon("table"), " Tableau de résultats"),
+              value = "tab_table",
+              div(class = "pt-3",
+                tableOutput("result_table"),
+                uiOutput("extra_outputs")
+              )
+            ),
+
+            tabPanel(
+              title = tagList(icon("chart-area"), " Courbe de distribution"),
+              value = "tab_plot",
+              div(class = "pt-3",
+                plotOutput("dist_plot", height = "480px")
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)
+
+# ===========================================================================
+# Server
+# ===========================================================================
+
+server <- function(input, output, session) {
+
+  # Réactif : définition du test courant
+  current_test <- reactive({
+    idx <- as.integer(input$test_idx)
+    if (is.na(idx) || idx < 1 || idx > length(tests_list)) return(NULL)
+    tests_list[[idx]]
+  })
+
+  # Mettre à jour alpha par défaut selon le test
+  observe({
+    td <- current_test()
+    req(td)
+    updateNumericInput(session, "alpha", value = td$alpha_default %||% 0.05)
+  })
+
+  # Générer les contrôles de paramètres
+  output$params_ui <- renderUI({
+    td <- current_test()
+    req(td)
+    tagList(render_params_ui(td))
+  })
+
+  # Résultat du test (stocké en reactiveVal)
+  result_rv <- reactiveVal(NULL)
+
+  observeEvent(input$run_btn, {
+    td <- current_test()
+    req(td)
+    alpha <- input$alpha
+
+    # Collecter les inputs de paramètres
+    inputs_collected <- lapply(td$params, function(p) {
+      input_id <- paste0("param_", p$id)
+      val <- input[[input_id]]
+      if (is.null(val)) val <- p$default
+      val
+    })
+    names(inputs_collected) <- sapply(td$params, `[[`, "id")
+
+    res <- tryCatch(
+      td$wrapper(inputs_collected, alpha),
+      error = function(e) list(.error = conditionMessage(e))
+    )
+
+    result_rv(res)
+  })
+
+  # Flag pour conditionPanel
+  output$has_result <- reactive({ !is.null(result_rv()) })
+  outputOptions(output, "has_result", suspendWhenHidden = FALSE)
+
+  # Tableau principal
+  output$result_table <- renderTable({
+    res <- result_rv()
+    req(res)
+    if (!is.null(res$.error)) {
+      return(data.frame(Erreur = res$.error, stringsAsFactors = FALSE))
+    }
+    fmt <- format_result_table(res)
+    fmt$main
+  }, striped = TRUE, hover = TRUE, bordered = TRUE, width = "100%")
+
+  # Sorties supplémentaires (tables ANOVA, etc.)
+  output$extra_outputs <- renderUI({
+    res <- result_rv()
+    req(res)
+    if (!is.null(res$.error)) return(NULL)
+    fmt <- format_result_table(res)
+    extras <- fmt$extras
+    if (length(extras) == 0) return(NULL)
+
+    ui_list <- lapply(names(extras), function(k) {
+      val <- extras[[k]]
+      tagList(
+        h6(gsub("_", " ", k), class = "mt-3 fw-bold"),
+        if (is.data.frame(val)) {
+          renderTable({ val }, striped = TRUE, hover = TRUE, bordered = TRUE, width = "100%")
+        } else {
+          pre(paste(capture.output(print(val)), collapse = "\n"),
+              class = "bg-light p-2 rounded small")
+        }
+      )
+    })
+    tagList(ui_list)
+  })
+
+  # Graphique de distribution
+  output$dist_plot <- renderPlot({
+    res <- result_rv()
+    req(res)
+    if (!is.null(res$.error)) {
+      plot.new()
+      text(0.5, 0.5, paste("Erreur :", res$.error), col = "red", cex = 1.1)
+      return()
+    }
+    plot_distribution(res)
+  }, bg = "#fafafa")
+}
+
+# ===========================================================================
+shinyApp(ui = ui, server = server)

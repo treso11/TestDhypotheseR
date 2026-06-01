@@ -1,0 +1,9 @@
+test <- function(x_bar, mu_0, sigma, n, alpha = 0.05, type = "bilatéral"){
+  Z <- (x_bar - mu_0) / (sigma / sqrt(n))
+  if (type == "bilatéral") {
+    p_value <- 2 * (1 - pnorm(abs(Z)))
+  }else {
+    pvalue <- 1 - pnorm(Z)
+  }
+}
+

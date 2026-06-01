@@ -1,0 +1,39 @@
+# =============================================================================
+#  run.R — Point d'entrée généré par RInno
+#  Ce fichier est exécuté par RInno au démarrage de l'application.
+#  Il localise l'app Shiny et la lance dans le navigateur par défaut.
+# =============================================================================
+
+# Trouver le dossier de l'application (fonctionne installé ET en dev)
+get_app_dir <- function() {
+  # En production : RInno place les fichiers dans le dossier d'installation
+  rinno_root <- Sys.getenv("RINNO_ROOT", unset = "")
+  if (nchar(rinno_root) > 0 && dir.exists(file.path(rinno_root, "app"))) {
+    return(file.path(rinno_root, "app"))
+  }
+
+  # Fallback : dossier courant / sous-dossier app
+  candidates <- c(
+    file.path(getwd(), "app"),
+    getwd()
+  )
+  for (d in candidates) {
+    if (file.exists(file.path(d, "app.R"))) return(d)
+  }
+
+  stop("Impossible de localiser app.R. Reinstallez l'application.")
+}
+
+app_dir <- get_app_dir()
+cat("[RInno] Démarrage depuis :", app_dir, "\n")
+
+setwd(app_dir)
+
+# Charger et lancer l'app Shiny
+library(shiny)
+shiny::runApp(
+  appDir  = app_dir,
+  port    = 7891,
+  launch.browser = TRUE,
+  display.mode   = "normal"
+)

@@ -1,0 +1,27 @@
+{
+    "id": "F14528D9",
+    "path": "~/Bureau/hypothesis tests R/test_willcoxon.R",
+    "project_path": "test_willcoxon.R",
+    "type": "r_source",
+    "hash": "384641021",
+    "contents": "",
+    "dirty": false,
+    "created": 1776152900236.0,
+    "source_on_save": false,
+    "relative_order": 2,
+    "properties": {
+        "tempName": "Untitled1",
+        "source_window_id": "",
+        "Source": "Source",
+        "cursorPosition": "12,18",
+        "scrollLine": "0"
+    },
+    "folds": "",
+    "lastKnownWriteTime": 1776154589,
+    "encoding": "UTF-8",
+    "collab_server": "",
+    "source_window": "",
+    "last_content_update": 1776154589416,
+    "read_only": false,
+    "read_only_alternatives": []
+}

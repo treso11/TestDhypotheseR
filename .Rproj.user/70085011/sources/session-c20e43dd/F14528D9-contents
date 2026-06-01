@@ -1,0 +1,25 @@
+test_wilcoxon <- function(x, mu0 , alpha = 0.05, alternative = "bilateral"){
+  x <- na.omit(x)
+  if (alternative == "bilateral"){
+    alter = "two.sided"
+  } else if (alternative == "unilateral a droite"){
+    alter = "greater"
+  } else {
+    alter = "less"
+  }
+  
+  res <- wilcox.test(x,mu = mu0, alternative = alter, exact = FALSE)
+  
+  DECISION <- ifelse(res$p.value < alpha , "rejeter H0", "accepter H0")
+  return (list(
+    statistic = res$statistic,
+    p_value = res$p.value,
+    alpha = alpha,
+    decision = DECISION,
+    alternative = alternative
+  ))
+}
+
+x <- c(52,55,48,50,54,53,49,51)
+result <- test_wilcoxon(x, mu0 = 50)
+print(result)
